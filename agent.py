@@ -85,6 +85,13 @@ def ollama_chat(host: str, model: str, messages: List[Dict[str, str]], temperatu
         "options": {"temperature": temperature},
     }
     gen_resp = requests.post(base + "/api/generate", json=generate_payload, timeout=180)
+    if gen_resp.status_code == 404:
+        detail = gen_resp.text.strip() or chat_resp.text.strip()
+        raise RuntimeError(
+            "Ollama returned 404. This usually means either the model is not pulled "
+            f"or your Ollama version/host is wrong. Model={model!r}, host={base!r}. "
+            f"Run `ollama list` and `ollama pull {model}`. Details: {detail[:500]}"
+        )
     gen_resp.raise_for_status()
     data = gen_resp.json()
     return data.get("response", "")
