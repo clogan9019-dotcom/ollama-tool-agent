@@ -51,18 +51,43 @@ Rules:
 """
 
 
+def _messages_to_prompt(messages: List[Dict[str, str]]) -> str:
+    """Fallback prompt format for older Ollama versions that do not have /api/chat."""
+    parts = []
+    for msg in messages:
+        role = msg.get("role", "user").upper()
+        parts.append(f"{role}:\n{msg.get('content', '')}")
+    parts.append("ASSISTANT:\n")
+    return "\n\n".join(parts)
+
+
 def ollama_chat(host: str, model: str, messages: List[Dict[str, str]], temperature: float = 0.2) -> str:
-    url = host.rstrip("/") + "/api/chat"
-    payload = {
+    """Call Ollama. Prefer /api/chat, but fall back to /api/generate for older Ollama builds."""
+    base = host.rstrip("/")
+    chat_payload = {
         "model": model,
         "messages": messages,
         "stream": False,
         "options": {"temperature": temperature},
     }
-    r = requests.post(url, json=payload, timeout=180)
-    r.raise_for_status()
-    data = r.json()
-    return data["message"]["content"]
+
+    chat_resp = requests.post(base + "/api/chat", json=chat_payload, timeout=180)
+    if chat_resp.status_code != 404:
+        chat_resp.raise_for_status()
+        data = chat_resp.json()
+        return data["message"]["content"]
+
+    # Older Ollama versions may only support /api/generate.
+    generate_payload = {
+        "model": model,
+        "prompt": _messages_to_prompt(messages),
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    gen_resp = requests.post(base + "/api/generate", json=generate_payload, timeout=180)
+    gen_resp.raise_for_status()
+    data = gen_resp.json()
+    return data.get("response", "")
 
 
 def extract_json(text: str) -> Dict[str, Any]:
