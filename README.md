@@ -154,11 +154,22 @@ The agent now has these tools:
 - `browser_type` — type into an input by CSS selector
 - `browser_screenshot` — save a screenshot
 - `browser_evaluate` — run JavaScript in the current page
+- `browser_links` — list links on the current page
+- `browser_wait_for_selector` — wait for an element
+- `browser_select_option` — select a dropdown option
 
 ### Data/code
 
 - `read_json` — parse a JSON file
 - `write_json` — write JSON data
+- `read_csv` — read CSV rows
+- `write_csv` — write CSV rows
+- `sqlite_query` — query or update SQLite databases
+- `zip_path` — zip a file/folder
+- `unzip_file` — safely unzip an archive
+- `file_hash` — calculate checksums
+- `now` — get local/UTC time
+- `ollama_models` — list local Ollama models
 - `run_python` — run Python code, disabled unless `ENABLE_CODE_TOOL=1`
 - `run_shell` — run shell commands, disabled unless `ENABLE_SHELL_TOOL=1`
 
@@ -166,22 +177,35 @@ The code and shell tools are intentionally disabled by default because they are 
 
 ## Pushing to a Git repo
 
-This folder is ready to become a repo:
+This folder includes helper scripts that commit and push for you. They use your own local GitHub login through `gh`.
 
-```bash
-cd ollama_tool_agent
-git init
-git add .
-git commit -m "Initial Ollama tool agent"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/ollama-tool-agent.git
-git push -u origin main
+### Windows PowerShell
+
+```powershell
+cd C:\Users\cgrif\Projects\ollama_tool_agent
+.\push_to_github.ps1 -RepoName ollama-tool-agent -Visibility public
 ```
 
-If you use GitHub CLI:
+For private:
+
+```powershell
+.\push_to_github.ps1 -RepoName ollama-tool-agent -Visibility private
+```
+
+### macOS/Linux
 
 ```bash
 cd ollama_tool_agent
+./push_to_github.sh ollama-tool-agent public
+```
+
+Manual commands:
+
+```bash
+git init
+git branch -M main
+git add .
+git commit -m "Initial Ollama tool agent"
 gh repo create ollama-tool-agent --public --source=. --remote=origin --push
 ```
 

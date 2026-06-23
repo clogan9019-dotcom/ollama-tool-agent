@@ -351,8 +351,8 @@ This menu wraps the Ollama Tool Agent with a nicer terminal interface.
 - Files: `list_dir`, `make_dir`, `read_file`, `write_file`, `delete_path`
 - More files: `path_info`, `copy_path`, `move_path`, `search_files`, `replace_in_file`
 - Web: `fetch_url`, `download_file`
-- Browser: `browser_navigate`, `browser_text`, `browser_html`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_evaluate`
-- Data/code: `read_json`, `write_json`, `run_python`, `run_shell`
+- Browser: `browser_navigate`, `browser_text`, `browser_html`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_evaluate`, `browser_links`, `browser_wait_for_selector`, `browser_select_option`
+- Data/code: `read_json`, `write_json`, `read_csv`, `write_csv`, `sqlite_query`, `zip_path`, `unzip_file`, `file_hash`, `now`, `ollama_models`, `run_python`, `run_shell`
 
 ### Safety
 

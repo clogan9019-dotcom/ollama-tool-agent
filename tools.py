@@ -16,6 +16,11 @@ import subprocess
 import tempfile
 import time
 import sys
+import csv
+import sqlite3
+import zipfile
+import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, List
 
@@ -224,6 +229,121 @@ def tool_write_json(path: str, data: Any, indent: int = 2) -> Dict[str, Any]:
     return {"ok": True, "path": str(p.relative_to(WORKDIR)), "bytes": p.stat().st_size}
 
 
+def tool_read_csv(path: str, max_rows: int = 200) -> Dict[str, Any]:
+    p = _safe_path(path)
+    if not p.exists() or not p.is_file():
+        return {"ok": False, "error": f"CSV file not found: {path}"}
+    with p.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.DictReader(f)
+        rows = []
+        for i, row in enumerate(reader):
+            if i >= max_rows:
+                return {"ok": True, "path": path, "fieldnames": reader.fieldnames, "rows": rows, "truncated": True}
+            rows.append(dict(row))
+    return {"ok": True, "path": path, "fieldnames": reader.fieldnames, "rows": rows, "truncated": False}
+
+
+def tool_write_csv(path: str, rows: List[Dict[str, Any]], fieldnames: Optional[List[str]] = None) -> Dict[str, Any]:
+    p = _safe_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if fieldnames is None:
+        seen = []
+        for row in rows:
+            for key in row.keys():
+                if key not in seen:
+                    seen.append(key)
+        fieldnames = seen
+    with p.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+    return {"ok": True, "path": str(p.relative_to(WORKDIR)), "rows": len(rows), "fieldnames": fieldnames}
+
+
+def tool_sqlite_query(path: str, query: str, params: Optional[List[Any]] = None, max_rows: int = 200) -> Dict[str, Any]:
+    p = _safe_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    params = params or []
+    conn = sqlite3.connect(p)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute(query, params)
+        if query.lstrip().lower().startswith(("select", "pragma", "with")):
+            rows = [dict(row) for row in cur.fetchmany(max_rows)]
+            return {"ok": True, "path": path, "rows": rows, "truncated": len(rows) >= max_rows}
+        conn.commit()
+        return {"ok": True, "path": path, "rowcount": cur.rowcount}
+    finally:
+        conn.close()
+
+
+def tool_zip_path(src: str, dst_zip: str, overwrite: bool = False) -> Dict[str, Any]:
+    source = _safe_path(src)
+    dest = _safe_path(dst_zip)
+    if not source.exists():
+        return {"ok": False, "error": f"Source not found: {src}"}
+    if dest.exists() and not overwrite:
+        return {"ok": False, "error": f"Destination exists: {dst_zip}. Set overwrite=true."}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        if source.is_file():
+            zf.write(source, arcname=source.name)
+        else:
+            for item in source.rglob("*"):
+                if item.is_file():
+                    zf.write(item, arcname=str(item.relative_to(source.parent)))
+    return {"ok": True, "src": src, "dst_zip": str(dest.relative_to(WORKDIR)), "bytes": dest.stat().st_size}
+
+
+def tool_unzip_file(src_zip: str, dst_dir: str = ".", overwrite: bool = False) -> Dict[str, Any]:
+    source = _safe_path(src_zip)
+    dest = _safe_path(dst_dir)
+    if not source.exists() or not source.is_file():
+        return {"ok": False, "error": f"Zip file not found: {src_zip}"}
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted = []
+    with zipfile.ZipFile(source, "r") as zf:
+        for member in zf.infolist():
+            target = (dest / member.filename).resolve()
+            if not str(target).startswith(str(WORKDIR)):
+                return {"ok": False, "error": "Zip contains unsafe path"}
+            if target.exists() and not overwrite:
+                return {"ok": False, "error": f"Destination exists: {target.relative_to(WORKDIR)}. Set overwrite=true."}
+        zf.extractall(dest)
+        extracted = zf.namelist()
+    return {"ok": True, "src_zip": src_zip, "dst_dir": str(dest.relative_to(WORKDIR)), "files": extracted[:200], "truncated": len(extracted) > 200}
+
+
+def tool_file_hash(path: str, algorithm: str = "sha256") -> Dict[str, Any]:
+    p = _safe_path(path)
+    if not p.exists() or not p.is_file():
+        return {"ok": False, "error": f"File not found: {path}"}
+    try:
+        h = hashlib.new(algorithm)
+    except ValueError:
+        return {"ok": False, "error": f"Unsupported hash algorithm: {algorithm}"}
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return {"ok": True, "path": path, "algorithm": algorithm, "hash": h.hexdigest()}
+
+
+def tool_now() -> Dict[str, Any]:
+    local = datetime.now().astimezone()
+    utc = datetime.now(timezone.utc)
+    return {"ok": True, "local": local.isoformat(), "utc": utc.isoformat(), "epoch": time.time()}
+
+
+def tool_ollama_models(host: Optional[str] = None) -> Dict[str, Any]:
+    base = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+    r = requests.get(base + "/api/tags", timeout=10)
+    r.raise_for_status()
+    data = r.json()
+    models = [m.get("name") for m in data.get("models", [])]
+    return {"ok": True, "host": base, "models": models, "raw": data}
+
+
 def tool_run_python(code: str, timeout: int = 10) -> Dict[str, Any]:
     if os.environ.get("ENABLE_CODE_TOOL", "").lower() not in {"1", "true", "yes"}:
         return {"ok": False, "error": "Python execution tool is disabled. Set ENABLE_CODE_TOOL=1 to enable it."}
@@ -333,6 +453,21 @@ class BrowserSession:
         value = page.evaluate(script)
         return {"ok": True, "url": page.url, "result": value}
 
+    def links(self, max_links: int = 100) -> Dict[str, Any]:
+        page = self._ensure()
+        links = page.evaluate("""(maxLinks) => Array.from(document.querySelectorAll('a')).slice(0, maxLinks).map(a => ({text: (a.innerText || a.textContent || '').trim(), href: a.href}))""", max_links)
+        return {"ok": True, "url": page.url, "links": links, "truncated": len(links) >= max_links}
+
+    def wait_for_selector(self, selector: str, timeout: int = 10000) -> Dict[str, Any]:
+        page = self._ensure()
+        page.locator(selector).wait_for(timeout=timeout)
+        return {"ok": True, "url": page.url, "selector": selector}
+
+    def select_option(self, selector: str, value: str) -> Dict[str, Any]:
+        page = self._ensure()
+        selected = page.locator(selector).select_option(value, timeout=10000)
+        return {"ok": True, "url": page.url, "selector": selector, "selected": selected}
+
 
 BROWSER = BrowserSession()
 
@@ -394,6 +529,38 @@ TOOL_SPECS = {
         "description": "Write JSON data to a file in the sandbox.",
         "args": {"path": "string", "data": "any JSON value", "indent": "integer optional"},
     },
+    "read_csv": {
+        "description": "Read a CSV file as rows of dictionaries.",
+        "args": {"path": "string", "max_rows": "integer optional"},
+    },
+    "write_csv": {
+        "description": "Write rows of dictionaries to a CSV file.",
+        "args": {"path": "string", "rows": "array of objects", "fieldnames": "array optional"},
+    },
+    "sqlite_query": {
+        "description": "Run a SQLite query against a database file in the sandbox.",
+        "args": {"path": "string", "query": "string", "params": "array optional", "max_rows": "integer optional"},
+    },
+    "zip_path": {
+        "description": "Create a zip archive from a file or folder.",
+        "args": {"src": "string", "dst_zip": "string", "overwrite": "boolean optional"},
+    },
+    "unzip_file": {
+        "description": "Extract a zip archive safely inside the sandbox.",
+        "args": {"src_zip": "string", "dst_dir": "string optional", "overwrite": "boolean optional"},
+    },
+    "file_hash": {
+        "description": "Calculate a file hash such as sha256 or md5.",
+        "args": {"path": "string", "algorithm": "string optional"},
+    },
+    "now": {
+        "description": "Get current local and UTC time.",
+        "args": {},
+    },
+    "ollama_models": {
+        "description": "List models available from Ollama.",
+        "args": {"host": "string optional"},
+    },
     "run_python": {
         "description": "Run Python code in the sandbox. Disabled unless ENABLE_CODE_TOOL=1.",
         "args": {"code": "string", "timeout": "integer optional"},
@@ -430,6 +597,18 @@ TOOL_SPECS = {
         "description": "Run JavaScript in the current page and return the result.",
         "args": {"script": "string"},
     },
+    "browser_links": {
+        "description": "Return links from the current page.",
+        "args": {"max_links": "integer optional"},
+    },
+    "browser_wait_for_selector": {
+        "description": "Wait until a CSS selector appears on the page.",
+        "args": {"selector": "string", "timeout": "integer milliseconds optional"},
+    },
+    "browser_select_option": {
+        "description": "Select an option in a dropdown by CSS selector and value.",
+        "args": {"selector": "string", "value": "string"},
+    },
 }
 
 
@@ -464,6 +643,22 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             return tool_read_json(**args)
         if name == "write_json":
             return tool_write_json(**args)
+        if name == "read_csv":
+            return tool_read_csv(**args)
+        if name == "write_csv":
+            return tool_write_csv(**args)
+        if name == "sqlite_query":
+            return tool_sqlite_query(**args)
+        if name == "zip_path":
+            return tool_zip_path(**args)
+        if name == "unzip_file":
+            return tool_unzip_file(**args)
+        if name == "file_hash":
+            return tool_file_hash(**args)
+        if name == "now":
+            return tool_now(**args)
+        if name == "ollama_models":
+            return tool_ollama_models(**args)
         if name == "run_python":
             return tool_run_python(**args)
         if name == "run_shell":
@@ -482,6 +677,12 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             return BROWSER.html(**args)
         if name == "browser_evaluate":
             return BROWSER.evaluate(**args)
+        if name == "browser_links":
+            return BROWSER.links(**args)
+        if name == "browser_wait_for_selector":
+            return BROWSER.wait_for_selector(**args)
+        if name == "browser_select_option":
+            return BROWSER.select_option(**args)
         return {"ok": False, "error": f"Unknown tool: {name}"}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
