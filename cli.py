@@ -353,6 +353,8 @@ This menu wraps the Ollama Tool Agent with a nicer terminal interface.
 - Web: `fetch_url`, `download_file`
 - Browser: `browser_navigate`, `browser_text`, `browser_html`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_evaluate`, `browser_links`, `browser_wait_for_selector`, `browser_select_option`
 - Data/code: `read_json`, `write_json`, `read_csv`, `write_csv`, `sqlite_query`, `zip_path`, `unzip_file`, `file_hash`, `now`, `ollama_models`, `run_python`, `run_shell`
+- Local computer: `computer_info`, `computer_list_dir`, `computer_read_file`, `computer_write_file`, `computer_trash_path`, `open_url`, `open_path`, `safe_shell`, `process_list`
+- Desktop: `clipboard_read`, `clipboard_write`, `screen_info`, `desktop_screenshot`, `mouse_move`, `mouse_click`, `keyboard_type`, `keyboard_press`, `keyboard_hotkey`
 
 ### Safety
 

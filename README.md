@@ -210,6 +210,75 @@ gh repo create ollama-tool-agent --public --source=. --remote=origin --push
 ```
 
 
+## Optional near-full local computer control
+
+The agent now includes optional tools that can interact with your actual computer when you run it locally. These are **disabled by default**. They avoid the most destructive operations by using a root folder limit, system-path protection, a shell blocklist, and trash/recycle-bin deletes instead of permanent deletes.
+
+### Enable computer tools
+
+PowerShell:
+
+```powershell
+$env:ENABLE_COMPUTER_TOOLS="1"
+$env:COMPUTER_ROOT="$HOME"
+python cli.py
+```
+
+CMD:
+
+```cmd
+set ENABLE_COMPUTER_TOOLS=1
+set COMPUTER_ROOT=%USERPROFILE%
+python cli.py
+```
+
+macOS/Linux:
+
+```bash
+ENABLE_COMPUTER_TOOLS=1 COMPUTER_ROOT="$HOME" python cli.py
+```
+
+`COMPUTER_ROOT` is the highest folder the agent can access with computer file tools. By default it is your home folder. Do **not** set it to `C:\` or `/` unless you really know what you are doing.
+
+### Enable desktop/mouse/keyboard tools
+
+PowerShell:
+
+```powershell
+$env:ENABLE_COMPUTER_TOOLS="1"
+$env:ENABLE_DESKTOP_CONTROL="1"
+$env:COMPUTER_ROOT="$HOME"
+python cli.py
+```
+
+macOS/Linux:
+
+```bash
+ENABLE_COMPUTER_TOOLS=1 ENABLE_DESKTOP_CONTROL=1 COMPUTER_ROOT="$HOME" python cli.py
+```
+
+PyAutoGUI has a fail-safe: slam your mouse into the top-left corner of the screen to abort automation.
+
+### New local computer tools
+
+- `computer_info` — OS/home/root/tool status
+- `computer_list_dir` — list files under `COMPUTER_ROOT`
+- `computer_read_file` — read text files under `COMPUTER_ROOT`
+- `computer_write_file` — write files under `COMPUTER_ROOT`, no overwrite unless requested
+- `computer_make_dir` — create folders under `COMPUTER_ROOT`
+- `computer_trash_path` — move files/folders to trash/recycle bin, not permanent delete
+- `open_url` — open URL in your default browser
+- `open_path` — open a file/folder with the default app
+- `safe_shell` — shell command with destructive-command blocklist, from `COMPUTER_ROOT`
+- `process_list` — list running processes
+- `clipboard_read` / `clipboard_write` — clipboard text
+- `screen_info` — screen size and mouse location
+- `desktop_screenshot` — screenshot saved to workspace
+- `mouse_move` / `mouse_click` — mouse control
+- `keyboard_type` / `keyboard_press` / `keyboard_hotkey` — keyboard control
+
+These tools are powerful. Only enable them when you are watching the machine and trust the task you give the agent.
+
 ## Notes
 
 - The browser tools require Playwright and Chromium.

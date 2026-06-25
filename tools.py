@@ -20,6 +20,8 @@ import csv
 import sqlite3
 import zipfile
 import hashlib
+import platform
+import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, List
@@ -378,6 +380,298 @@ def tool_run_shell(command: str, timeout: int = 20) -> Dict[str, Any]:
         return {"ok": False, "error": f"Timed out after {timeout}s", "stdout": (e.stdout or "")[-20000:], "stderr": (e.stderr or "")[-20000:]}
 
 
+
+# -----------------------------
+# Optional local computer tools
+# -----------------------------
+# These tools run on the user's own machine when the project is run locally.
+# They are disabled unless ENABLE_COMPUTER_TOOLS=1 or ENABLE_DESKTOP_CONTROL=1.
+# Defaults are intentionally conservative: COMPUTER_ROOT defaults to the user's home.
+
+PROTECTED_PATHS = [
+    Path("/"), Path("/bin"), Path("/boot"), Path("/dev"), Path("/etc"), Path("/lib"), Path("/lib64"),
+    Path("/proc"), Path("/root"), Path("/sbin"), Path("/sys"), Path("/usr"), Path("/var"),
+]
+if os.name == "nt":
+    for drive in ["C:", "D:", "E:"]:
+        PROTECTED_PATHS.extend([
+            Path(drive + "\\Windows"),
+            Path(drive + "\\Program Files"),
+            Path(drive + "\\Program Files (x86)"),
+            Path(drive + "\\ProgramData"),
+        ])
+
+
+def _computer_enabled() -> bool:
+    return os.environ.get("ENABLE_COMPUTER_TOOLS", "").lower() in {"1", "true", "yes"}
+
+
+def _desktop_enabled() -> bool:
+    return os.environ.get("ENABLE_DESKTOP_CONTROL", "").lower() in {"1", "true", "yes"}
+
+
+def _computer_root() -> Path:
+    return Path(os.environ.get("COMPUTER_ROOT", str(Path.home()))).expanduser().resolve()
+
+
+def _safe_computer_path(path: str) -> Path:
+    if not _computer_enabled():
+        raise PermissionError("Computer tools are disabled. Set ENABLE_COMPUTER_TOOLS=1 to enable them.")
+    if not path:
+        raise ValueError("path is required")
+    root = _computer_root()
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = root / p
+    p = p.resolve()
+    if not str(p).lower().startswith(str(root).lower()):
+        raise PermissionError(f"Path is outside COMPUTER_ROOT ({root})")
+    for protected in PROTECTED_PATHS:
+        try:
+            protected_resolved = protected.resolve()
+        except Exception:
+            protected_resolved = protected
+        ps = str(p).lower()
+        prs = str(protected_resolved).lower()
+        if ps == prs or ps.startswith(prs + os.sep):
+            raise PermissionError(f"Refusing to touch protected system path: {p}")
+    return p
+
+
+def _blocked_shell(command: str) -> Optional[str]:
+    dangerous = [
+        "rm -rf /", "rm -rf /*", "mkfs", "dd if=", ":(){", "format ", "format.com",
+        "del /f /s /q c:\\", "rmdir /s /q c:\\", "remove-item -recurse -force c:\\",
+        "shutdown", "reboot", "poweroff", "diskpart", "bcdedit", "reg delete", "cipher /w",
+        "takeown /f c:\\windows",
+    ]
+    lower = command.lower()
+    for item in dangerous:
+        if item in lower:
+            return item
+    return None
+
+
+def tool_computer_info() -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "python": sys.version,
+        "home": str(Path.home()),
+        "computer_root": str(_computer_root()),
+        "computer_tools_enabled": _computer_enabled(),
+        "desktop_control_enabled": _desktop_enabled(),
+    }
+
+
+def tool_computer_list_dir(path: str = ".") -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    if not p.exists():
+        return {"ok": False, "error": f"Not found: {path}"}
+    if not p.is_dir():
+        return {"ok": False, "error": f"Not a directory: {path}"}
+    entries = []
+    for child in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        try:
+            st = child.stat()
+            entries.append({"name": child.name, "path": str(child), "type": "dir" if child.is_dir() else "file", "size": st.st_size if child.is_file() else None})
+        except Exception as e:
+            entries.append({"name": child.name, "path": str(child), "error": str(e)})
+    return {"ok": True, "path": str(p), "entries": entries[:500], "truncated": len(entries) > 500}
+
+
+def tool_computer_read_file(path: str, max_chars: int = 40000) -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    if not p.exists() or not p.is_file():
+        return {"ok": False, "error": f"File not found: {path}"}
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return {"ok": True, "path": str(p), "content": text[:max_chars], "truncated": len(text) > max_chars, "chars": len(text)}
+
+
+def tool_computer_write_file(path: str, content: str, append: bool = False, overwrite: bool = False) -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    if p.exists() and not append and not overwrite:
+        return {"ok": False, "error": "File exists. Set overwrite=true or append=true."}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a" if append else "w", encoding="utf-8") as f:
+        f.write(content)
+    return {"ok": True, "path": str(p), "bytes": p.stat().st_size, "append": append}
+
+
+def tool_computer_make_dir(path: str) -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    p.mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "path": str(p)}
+
+
+def tool_computer_trash_path(path: str) -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    if not p.exists():
+        return {"ok": False, "error": f"Not found: {path}"}
+    try:
+        from send2trash import send2trash
+    except Exception:
+        return {"ok": False, "error": "send2trash is not installed. Run: pip install send2trash"}
+    send2trash(str(p))
+    return {"ok": True, "trashed": str(p)}
+
+
+def tool_open_url(url: str) -> Dict[str, Any]:
+    if not _computer_enabled():
+        return {"ok": False, "error": "Computer tools are disabled. Set ENABLE_COMPUTER_TOOLS=1."}
+    ok = webbrowser.open(url)
+    return {"ok": bool(ok), "url": url}
+
+
+def tool_open_path(path: str) -> Dict[str, Any]:
+    p = _safe_computer_path(path)
+    if not p.exists():
+        return {"ok": False, "error": f"Not found: {path}"}
+    if os.name == "nt":
+        os.startfile(str(p))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(p)])
+    else:
+        subprocess.Popen(["xdg-open", str(p)])
+    return {"ok": True, "path": str(p)}
+
+
+def tool_safe_shell(command: str, timeout: int = 30) -> Dict[str, Any]:
+    if not _computer_enabled():
+        return {"ok": False, "error": "Computer tools are disabled. Set ENABLE_COMPUTER_TOOLS=1."}
+    blocked = _blocked_shell(command)
+    if blocked:
+        return {"ok": False, "error": f"Blocked potentially destructive command pattern: {blocked}"}
+    try:
+        proc = subprocess.run(command, cwd=_computer_root(), shell=True, text=True, capture_output=True, timeout=timeout)
+        return {"ok": proc.returncode == 0, "returncode": proc.returncode, "stdout": proc.stdout[-40000:], "stderr": proc.stderr[-40000:]}
+    except subprocess.TimeoutExpired as e:
+        return {"ok": False, "error": f"Timed out after {timeout}s", "stdout": (e.stdout or "")[-40000:], "stderr": (e.stderr or "")[-40000:]}
+
+
+def tool_process_list(max_results: int = 200) -> Dict[str, Any]:
+    if not _computer_enabled():
+        return {"ok": False, "error": "Computer tools are disabled. Set ENABLE_COMPUTER_TOOLS=1."}
+    try:
+        import psutil
+    except Exception:
+        return {"ok": False, "error": "psutil is not installed. Run: pip install psutil"}
+    rows = []
+    for proc in psutil.process_iter(["pid", "name", "username", "status", "memory_info"]):
+        try:
+            info = proc.info
+            mem = info.get("memory_info")
+            rows.append({"pid": info.get("pid"), "name": info.get("name"), "username": info.get("username"), "status": info.get("status"), "rss": getattr(mem, "rss", None)})
+        except Exception:
+            pass
+        if len(rows) >= max_results:
+            break
+    return {"ok": True, "processes": rows, "truncated": len(rows) >= max_results}
+
+
+def tool_clipboard_read() -> Dict[str, Any]:
+    if not _desktop_enabled():
+        return {"ok": False, "error": "Desktop control is disabled. Set ENABLE_DESKTOP_CONTROL=1."}
+    try:
+        import pyperclip
+        return {"ok": True, "text": pyperclip.paste()}
+    except Exception as e:
+        return {"ok": False, "error": f"Clipboard read failed: {e}. Try: pip install pyperclip"}
+
+
+def tool_clipboard_write(text: str) -> Dict[str, Any]:
+    if not _desktop_enabled():
+        return {"ok": False, "error": "Desktop control is disabled. Set ENABLE_DESKTOP_CONTROL=1."}
+    try:
+        import pyperclip
+        pyperclip.copy(text)
+        return {"ok": True, "chars": len(text)}
+    except Exception as e:
+        return {"ok": False, "error": f"Clipboard write failed: {e}. Try: pip install pyperclip"}
+
+
+def _pyautogui():
+    if not _desktop_enabled():
+        raise PermissionError("Desktop control is disabled. Set ENABLE_DESKTOP_CONTROL=1.")
+    try:
+        import pyautogui
+    except Exception as e:
+        raise RuntimeError("pyautogui is not installed. Run: pip install pyautogui") from e
+    pyautogui.FAILSAFE = True
+    pyautogui.PAUSE = 0.1
+    return pyautogui
+
+
+def tool_screen_info() -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        size = pag.size()
+        pos = pag.position()
+        return {"ok": True, "screen": {"width": size.width, "height": size.height}, "mouse": {"x": pos.x, "y": pos.y}}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_desktop_screenshot(path: str = "desktop_screenshot.png") -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        p = _safe_path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        img = pag.screenshot()
+        img.save(p)
+        return {"ok": True, "path": str(p.relative_to(WORKDIR))}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_mouse_move(x: int, y: int, duration: float = 0.2) -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        pag.moveTo(x, y, duration=duration)
+        return {"ok": True, "x": x, "y": y}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_mouse_click(x: Optional[int] = None, y: Optional[int] = None, button: str = "left", clicks: int = 1) -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        pag.click(x=x, y=y, button=button, clicks=clicks)
+        return {"ok": True, "x": x, "y": y, "button": button, "clicks": clicks}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_keyboard_type(text: str, interval: float = 0.01) -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        pag.write(text, interval=interval)
+        return {"ok": True, "chars": len(text)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_keyboard_press(key: str, presses: int = 1) -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        pag.press(key, presses=presses)
+        return {"ok": True, "key": key, "presses": presses}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def tool_keyboard_hotkey(keys: List[str]) -> Dict[str, Any]:
+    try:
+        pag = _pyautogui()
+        pag.hotkey(*keys)
+        return {"ok": True, "keys": keys}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 class BrowserSession:
     def __init__(self) -> None:
         self._pw = None
@@ -569,6 +863,82 @@ TOOL_SPECS = {
         "description": "Run a shell command in the sandbox. Disabled unless ENABLE_SHELL_TOOL=1.",
         "args": {"command": "string", "timeout": "integer optional"},
     },
+    "computer_info": {
+        "description": "Get OS, Python, home, and computer-tool status.",
+        "args": {},
+    },
+    "computer_list_dir": {
+        "description": "List directories outside the sandbox but inside COMPUTER_ROOT. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"path": "string optional"},
+    },
+    "computer_read_file": {
+        "description": "Read a text file outside the sandbox but inside COMPUTER_ROOT. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"path": "string", "max_chars": "integer optional"},
+    },
+    "computer_write_file": {
+        "description": "Write a file outside the sandbox but inside COMPUTER_ROOT. Does not overwrite unless overwrite=true. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"path": "string", "content": "string", "append": "boolean optional", "overwrite": "boolean optional"},
+    },
+    "computer_make_dir": {
+        "description": "Create a directory outside the sandbox but inside COMPUTER_ROOT. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"path": "string"},
+    },
+    "computer_trash_path": {
+        "description": "Move a file/folder to OS trash/recycle bin instead of permanent delete. Requires ENABLE_COMPUTER_TOOLS=1 and send2trash.",
+        "args": {"path": "string"},
+    },
+    "open_url": {
+        "description": "Open a URL in the default browser on the local computer. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"url": "string"},
+    },
+    "open_path": {
+        "description": "Open a local file/folder with the default app. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"path": "string"},
+    },
+    "safe_shell": {
+        "description": "Run a shell command from COMPUTER_ROOT with a destructive-command blocklist. Requires ENABLE_COMPUTER_TOOLS=1.",
+        "args": {"command": "string", "timeout": "integer optional"},
+    },
+    "process_list": {
+        "description": "List running processes. Requires ENABLE_COMPUTER_TOOLS=1 and psutil.",
+        "args": {"max_results": "integer optional"},
+    },
+    "clipboard_read": {
+        "description": "Read clipboard text. Requires ENABLE_DESKTOP_CONTROL=1 and pyperclip.",
+        "args": {},
+    },
+    "clipboard_write": {
+        "description": "Write clipboard text. Requires ENABLE_DESKTOP_CONTROL=1 and pyperclip.",
+        "args": {"text": "string"},
+    },
+    "screen_info": {
+        "description": "Get screen size and mouse position. Requires ENABLE_DESKTOP_CONTROL=1 and pyautogui.",
+        "args": {},
+    },
+    "desktop_screenshot": {
+        "description": "Take a desktop screenshot into the sandbox workspace. Requires ENABLE_DESKTOP_CONTROL=1 and pyautogui.",
+        "args": {"path": "string optional"},
+    },
+    "mouse_move": {
+        "description": "Move mouse to x,y. PyAutoGUI fail-safe is enabled. Requires ENABLE_DESKTOP_CONTROL=1.",
+        "args": {"x": "integer", "y": "integer", "duration": "number optional"},
+    },
+    "mouse_click": {
+        "description": "Click mouse, optionally at x,y. PyAutoGUI fail-safe is enabled. Requires ENABLE_DESKTOP_CONTROL=1.",
+        "args": {"x": "integer optional", "y": "integer optional", "button": "left|right|middle optional", "clicks": "integer optional"},
+    },
+    "keyboard_type": {
+        "description": "Type text with the keyboard. Requires ENABLE_DESKTOP_CONTROL=1.",
+        "args": {"text": "string", "interval": "number optional"},
+    },
+    "keyboard_press": {
+        "description": "Press a keyboard key. Requires ENABLE_DESKTOP_CONTROL=1.",
+        "args": {"key": "string", "presses": "integer optional"},
+    },
+    "keyboard_hotkey": {
+        "description": "Press a keyboard shortcut, e.g. ['ctrl','s']. Requires ENABLE_DESKTOP_CONTROL=1.",
+        "args": {"keys": "array of strings"},
+    },
     "browser_navigate": {
         "description": "Open a URL in a persistent headless Chromium page.",
         "args": {"url": "string", "wait_until": "load|domcontentloaded|networkidle optional"},
@@ -663,6 +1033,44 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             return tool_run_python(**args)
         if name == "run_shell":
             return tool_run_shell(**args)
+        if name == "computer_info":
+            return tool_computer_info(**args)
+        if name == "computer_list_dir":
+            return tool_computer_list_dir(**args)
+        if name == "computer_read_file":
+            return tool_computer_read_file(**args)
+        if name == "computer_write_file":
+            return tool_computer_write_file(**args)
+        if name == "computer_make_dir":
+            return tool_computer_make_dir(**args)
+        if name == "computer_trash_path":
+            return tool_computer_trash_path(**args)
+        if name == "open_url":
+            return tool_open_url(**args)
+        if name == "open_path":
+            return tool_open_path(**args)
+        if name == "safe_shell":
+            return tool_safe_shell(**args)
+        if name == "process_list":
+            return tool_process_list(**args)
+        if name == "clipboard_read":
+            return tool_clipboard_read(**args)
+        if name == "clipboard_write":
+            return tool_clipboard_write(**args)
+        if name == "screen_info":
+            return tool_screen_info(**args)
+        if name == "desktop_screenshot":
+            return tool_desktop_screenshot(**args)
+        if name == "mouse_move":
+            return tool_mouse_move(**args)
+        if name == "mouse_click":
+            return tool_mouse_click(**args)
+        if name == "keyboard_type":
+            return tool_keyboard_type(**args)
+        if name == "keyboard_press":
+            return tool_keyboard_press(**args)
+        if name == "keyboard_hotkey":
+            return tool_keyboard_hotkey(**args)
         if name == "browser_navigate":
             return BROWSER.navigate(**args)
         if name == "browser_text":
