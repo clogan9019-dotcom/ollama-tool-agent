@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Optional
 
@@ -40,14 +41,65 @@ console = Console()
 
 @dataclass
 class Settings:
-    model: str = os.environ.get("OLLAMA_MODEL", "llama3.1")
-    host: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-    max_steps: int = int(os.environ.get("AGENT_MAX_STEPS", "12"))
-    temperature: float = float(os.environ.get("AGENT_TEMPERATURE", "0.2"))
+    model: str = "llama3.1"
+    host: str = "http://localhost:11434"
+    max_steps: int = 12
+    temperature: float = 0.2
     verbose: bool = False
 
 
-settings = Settings()
+CONFIG_DIR = Path(os.environ.get("OLLAMA_TOOL_AGENT_CONFIG_DIR", Path.home() / ".ollama_tool_agent"))
+CONFIG_FILE = CONFIG_DIR / "settings.json"
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def load_settings() -> Settings:
+    data = asdict(Settings())
+
+    if CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for key in data:
+                    if key in loaded:
+                        data[key] = loaded[key]
+        except Exception as e:
+            print(f"Warning: could not read settings file {CONFIG_FILE}: {e}")
+
+    # Environment variables override saved settings for this run.
+    data["model"] = os.environ.get("OLLAMA_MODEL", data["model"])
+    data["host"] = os.environ.get("OLLAMA_HOST", data["host"])
+    data["max_steps"] = int(os.environ.get("AGENT_MAX_STEPS", data["max_steps"]))
+    data["temperature"] = float(os.environ.get("AGENT_TEMPERATURE", data["temperature"]))
+    data["verbose"] = _env_bool("AGENT_VERBOSE", bool(data["verbose"]))
+
+    return Settings(
+        model=str(data["model"]),
+        host=str(data["host"]),
+        max_steps=int(data["max_steps"]),
+        temperature=float(data["temperature"]),
+        verbose=bool(data["verbose"]),
+    )
+
+
+def save_settings() -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(asdict(settings), indent=2) + "\n", encoding="utf-8")
+
+
+def reset_settings() -> None:
+    global settings
+    settings = Settings()
+    save_settings()
+
+
+settings = load_settings()
 
 
 def clear() -> None:
@@ -95,6 +147,10 @@ def status_panel() -> None:
     table.add_row(
         f"[bold]Max steps:[/bold] {settings.max_steps}",
         f"[bold]Verbose:[/bold] {'yes' if settings.verbose else 'no'}",
+    )
+    table.add_row(
+        f"[bold]Settings:[/bold] [dim]{CONFIG_FILE}[/dim]",
+        "",
     )
     console.print(Panel(table, title="Status", border_style="blue", box=box.ROUNDED))
 
@@ -269,21 +325,42 @@ def settings_menu() -> None:
         table.add_row("3", "Max tool steps", str(settings.max_steps))
         table.add_row("4", "Temperature", str(settings.temperature))
         table.add_row("5", "Verbose", str(settings.verbose))
+        table.add_row("6", "Save settings now", str(CONFIG_FILE))
+        table.add_row("7", "Reset settings", "factory defaults")
         table.add_row("0", "Back", "")
         console.print(table)
-        choice = Prompt.ask("Choose", choices=["0", "1", "2", "3", "4", "5"], default="0")
+        choice = Prompt.ask("Choose", choices=["0", "1", "2", "3", "4", "5", "6", "7"], default="0")
         if choice == "0":
             break
+        changed = False
         if choice == "1":
             settings.model = Prompt.ask("Model", default=settings.model)
+            changed = True
         elif choice == "2":
             settings.host = Prompt.ask("Host", default=settings.host)
+            changed = True
         elif choice == "3":
             settings.max_steps = IntPrompt.ask("Max steps", default=settings.max_steps)
+            changed = True
         elif choice == "4":
             settings.temperature = float(Prompt.ask("Temperature", default=str(settings.temperature)))
+            changed = True
         elif choice == "5":
             settings.verbose = Confirm.ask("Verbose?", default=settings.verbose)
+            changed = True
+        elif choice == "6":
+            save_settings()
+            console.print(f"[green]Settings saved to {CONFIG_FILE}[/green]")
+            pause()
+        elif choice == "7":
+            if Confirm.ask("Reset saved settings to defaults?", default=False):
+                reset_settings()
+                console.print(f"[green]Settings reset and saved to {CONFIG_FILE}[/green]")
+                pause()
+        if changed:
+            save_settings()
+            console.print(f"[green]Saved to {CONFIG_FILE}[/green]")
+            pause()
 
 
 def setup_check() -> None:

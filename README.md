@@ -210,6 +210,46 @@ gh repo create ollama-tool-agent --public --source=. --remote=origin --push
 ```
 
 
+## Saved settings
+
+The CLI settings menu now saves your choices automatically. Saved settings include:
+
+- Ollama model
+- Ollama host
+- Max tool steps
+- Temperature
+- Verbose mode
+
+Settings are saved outside the repo in your home folder:
+
+Windows:
+
+```text
+C:\Users\YOUR_NAME\.ollama_tool_agent\settings.json
+```
+
+macOS/Linux:
+
+```text
+~/.ollama_tool_agent/settings.json
+```
+
+You can override the settings location with:
+
+```bash
+OLLAMA_TOOL_AGENT_CONFIG_DIR=/path/to/config python cli.py
+```
+
+Environment variables still override saved settings for the current run:
+
+- `OLLAMA_MODEL`
+- `OLLAMA_HOST`
+- `AGENT_MAX_STEPS`
+- `AGENT_TEMPERATURE`
+- `AGENT_VERBOSE`
+
+Use the Settings menu to save, reset, or view the active config file path.
+
 ## Optional near-full local computer control
 
 The agent now includes optional tools that can interact with your actual computer when you run it locally. These are **disabled by default**. They avoid the most destructive operations by using a root folder limit, system-path protection, a shell blocklist, and trash/recycle-bin deletes instead of permanent deletes.
